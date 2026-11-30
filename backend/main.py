@@ -6,6 +6,8 @@ from email.mime.multipart import MIMEMultipart
 from io import BytesIO
 import datetime
 from fastapi import FastAPI, HTTPException, Depends, Header, UploadFile, File, Form, Response, Request
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 import html
 import re
@@ -88,6 +90,37 @@ def root_status():
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+# --- Global Exception Handlers for Graceful Scanner Recovery ---
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    """Gracefully handles fuzzing or malformed input without 500 error cascades."""
+    return JSONResponse(
+        status_code=422,
+        content={
+            "success": False,
+            "detail": "Input validation failed. Parameters contain invalid or unrecognized format.",
+            "safe_handled": True
+        }
+    )
+
+@app.exception_handler(Exception)
+async def global_unhandled_exception_handler(request: Request, exc: Exception):
+    """Prevents scanner fuzzing from breaking the backend or leaking internal stack traces."""
+    # If it's already an HTTPException, FastAPI handles it natively
+    if isinstance(exc, HTTPException):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail}
+        )
+    print(f"[SECURITY GUARD] Safely intercepted unhandled exception on {request.url.path}: {exc}")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "success": False,
+            "detail": "A handled internal condition occurred. Safe fallback engaged.",
+            "safe_recovery": True
+        }
+    )
 
 ALLOWED_ORIGINS = os.environ.get("FRONTEND_URLS", "https://sentinel-frontend-olive.vercel.app,http://localhost:3000,http://127.0.0.1:3000").split(",")
 app.add_middleware(
@@ -97,6 +130,39 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# --- Defensive Security Headers Middleware (OWASP ZAP Compliance) ---
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    """
+    Injects industry-standard defensive headers verified by OWASP ZAP.
+    Supports a demonstration bypass (?demo_vulnerable=1 or header X-Demo-Vulnerable: 1)
+    to show the class how ZAP detects missing headers in vulnerable mode vs hardened mode.
+    """
+    is_vulnerable_mode = (
+        request.query_params.get("demo_vulnerable") == "1" or 
+        request.headers.get("x-demo-vulnerable") == "1"
+    )
+    
+    response = await call_next(request)
+    
+    if not is_vulnerable_mode:
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self' https:; "
+            "img-src 'self' https: data: blob:; "
+            "script-src 'self' 'unsafe-inline' https:; "
+            "style-src 'self' 'unsafe-inline' https:;"
+        )
+    else:
+        # Intentionally stripped headers for live classroom ZAP vulnerability demonstration
+        response.headers["X-Demo-Mode"] = "vulnerable-mode-active"
+        
+    return response
 
 
 try:
@@ -1890,5 +1956,37 @@ async def test_email_diagnostic(target: Optional[str] = None):
             "resend_api_configured": resend_set
         },
         "dispatch_result": dispatch_result
+    }
+
+
+# =====================================================================
+# CLASSROOM DEMO & OWASP ZAP SCAN ARTIFACT CLEANUP ENDPOINT
+# =====================================================================
+@app.post("/api/demo/clean-fuzz")
+async def clean_fuzz_data():
+    """
+    Cleans up scan artifacts and fuzzed records injected by OWASP ZAP or security testing.
+    Removes incident test records containing test signatures, script tags, or SQL payloads,
+    allowing the presenter to instantly restore the presentation state to normal.
+    """
+    cleaned_count = 0
+    if db is not None:
+        try:
+            docs = db.collection('incidents').stream()
+            for doc in docs:
+                data = doc.to_dict() or {}
+                desc = str(data.get("description", "")).lower()
+                loc = str(data.get("location", "")).lower()
+                notes = str(data.get("officer_notes", "")).lower()
+                # Check for common ZAP fuzz signatures
+                if any(sig in desc or sig in loc or sig in notes for sig in ["<script", "alert(", "' or '1'='1", "zap", "fuzz", "../"]):
+                    doc.reference.delete()
+                    cleaned_count += 1
+        except Exception as e:
+            print(f"Error during fuzz cleanup: {e}")
+    return {
+        "status": "success",
+        "message": f"Successfully cleaned {cleaned_count} fuzz/test artifacts.",
+        "cleaned_records": cleaned_count
     }
 
