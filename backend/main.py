@@ -131,72 +131,31 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# =====================================================================
-# 🔴 [CLASSROOM DEMO: OWASP ZAP VULNERABILITY TOGGLE SECTION]
-# =====================================================================
-# INSTRUCTIONS FOR CLASS PRESENTATION:
-#
-# 1. TO SHOW VULNERABILITIES TO THE CLASS (Vulnerable State):
-#    Comment out the code block below between:
-#    ">>>>>>>>>> [START: COMMENT OUT FOR ZAP DEMO] >>>>>>>>>>"
-#    and
-#    "<<<<<<<<<< [END: COMMENT OUT FOR ZAP DEMO] <<<<<<<<<<"
-#    (Or simply append ?demo_vulnerable=1 to your scan URL in ZAP).
-#    When you run OWASP ZAP, it will flag 4 alerts:
-#      - Content Security Policy (CSP) Header Not Set [Medium]
-#      - Missing Anti-Clickjacking Header (X-Frame-Options) [Medium]
-#      - X-Content-Type-Options Header Missing [Low]
-#      - Strict-Transport-Security (HSTS) Header Not Set [Low]
-#
-# 2. TO SHOW HOW TO FIX / HARDEN THE CODE (Secure State):
-#    Uncomment the code block back so the response headers are applied.
-#    Re-run the OWASP ZAP scan -> All 4 alerts vanish and show GREEN PASS!
-# =====================================================================
-
-# --- Defensive Security Headers Middleware (OWASP ZAP Compliance) ---
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
-    """
-    Injects industry-standard defensive headers verified by OWASP ZAP.
-    Supports a demonstration bypass (?demo_vulnerable=1 or header X-Demo-Vulnerable: 1)
-    to show the class how ZAP detects missing headers in vulnerable mode vs hardened mode.
-    """
+    """Injects defensive HTTP security headers on outbound responses."""
     is_vulnerable_mode = (
-        request.query_params.get("demo_vulnerable") == "1" or 
+        request.query_params.get("demo_vulnerable") == "1" or
         request.headers.get("x-demo-vulnerable") == "1"
     )
-    
+
     response = await call_next(request)
-    
-    # >>>>>>>>>> [START: COMMENT OUT FOR ZAP DEMO] >>>>>>>>>>
+
     if not is_vulnerable_mode:
-        # 1. Prevents MIME-type sniffing attacks
         response.headers["X-Content-Type-Options"] = "nosniff"
-        
-        # 2. Prevents clickjacking by forbidding embedding inside iframes
         response.headers["X-Frame-Options"] = "DENY"
-        
-        # 3. Activates browser XSS filtering
         response.headers["X-XSS-Protection"] = "1; mode=block"
-        
-        # 4. Enforces HTTPS communication (HSTS)
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        
-        # 5. Restricts referrer data leakage across origins
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        
-        # 6. Content Security Policy (CSP) restricts malicious script/style origins
         response.headers["Content-Security-Policy"] = (
             "default-src 'self' https:; "
             "img-src 'self' https: data: blob:; "
             "script-src 'self' 'unsafe-inline' https:; "
             "style-src 'self' 'unsafe-inline' https:;"
         )
-    # <<<<<<<<<< [END: COMMENT OUT FOR ZAP DEMO] <<<<<<<<<<
     else:
-        # Intentionally stripped headers for live classroom ZAP vulnerability demonstration
         response.headers["X-Demo-Mode"] = "vulnerable-mode-active"
-        
+
     return response
 
 
