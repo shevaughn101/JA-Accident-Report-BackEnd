@@ -59,7 +59,6 @@ from cloudinary.utils import cloudinary_url
 limiter = Limiter(key_func=get_remote_address)
 
 
-# --- Auto-load environment variables from local .env ---
 for _search_dir in [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__file__))]:
     _env_path = os.path.join(_search_dir, ".env")
     if os.path.exists(_env_path):
@@ -90,7 +89,6 @@ def root_status():
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-# --- Global Exception Handlers for Graceful Scanner Recovery ---
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """Gracefully handles fuzzing or malformed input without 500 error cascades."""
@@ -106,7 +104,6 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 @app.exception_handler(Exception)
 async def global_unhandled_exception_handler(request: Request, exc: Exception):
     """Prevents scanner fuzzing from breaking the backend or leaking internal stack traces."""
-    # If it's already an HTTPException, FastAPI handles it natively
     if isinstance(exc, HTTPException):
         return JSONResponse(
             status_code=exc.status_code,
@@ -339,7 +336,6 @@ def dispatch_email_alert(recipient: str, subject: str, html_content: str, text_c
     """Dispatches email alert using the best available provider (Resend HTTPS API -> Gmail SMTP -> FormSubmit HTTP)."""
     results = {"recipient": recipient, "provider": None, "success": False, "details": None}
     
-    # Provider 1: Resend REST API (HTTPS port 443 - zero firewall/port blocking)
     resend_key = (os.environ.get("RESEND_API_KEY") or "").strip()
     if resend_key:
         try:
@@ -372,7 +368,6 @@ def dispatch_email_alert(recipient: str, subject: str, html_content: str, text_c
             print(f"[WARN] Resend API dispatch failed ({r_err}), attempting SMTP fallback...")
             results["resend_error"] = str(r_err)
 
-    # Provider 2: Gmail SMTP (Port 465 SSL or Port 587 TLS)
     sender = (os.environ.get("EMAIL_SENDER") or os.environ.get("SENDER_EMAIL") or "").strip()
     password = (os.environ.get("EMAIL_APP_PASSWORD") or os.environ.get("SENDER_PASSWORD") or "").replace(" ", "").strip()
     default_admin_email = (os.environ.get("JA_ADMIN_EMAIL") or "").strip()
@@ -387,7 +382,6 @@ def dispatch_email_alert(recipient: str, subject: str, html_content: str, text_c
         msg["To"] = recipient
         msg.attach(MIMEText(html_content, "html"))
 
-        # Try Port 465 SSL
         try:
             with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=12) as server:
                 server.login(sender, password)
@@ -399,7 +393,6 @@ def dispatch_email_alert(recipient: str, subject: str, html_content: str, text_c
             print(f"[WARN] Port 465 SSL failed ({ssl_err}), trying Port 587 STARTTLS...")
             results["smtp_465_error"] = str(ssl_err)
 
-        # Try Port 587 STARTTLS
         try:
             with smtplib.SMTP("smtp.gmail.com", 587, timeout=12) as server:
                 server.starttls()
@@ -412,7 +405,6 @@ def dispatch_email_alert(recipient: str, subject: str, html_content: str, text_c
             print(f"[WARN] Port 587 TLS failed ({tls_err}), checking HTTP fallback...")
             results["smtp_587_error"] = str(tls_err)
 
-    # Provider 3: FormSubmit HTTPS API (100% Free HTTPS REST delivery)
     try:
         clean_text = text_content or "JA Police Alert: A new accident report has been filed. Please check your dashboard."
         fs_payload = json.dumps({
@@ -453,7 +445,6 @@ def send_incident_reported_email_to_admin(incident_id: str, incident_data: dict)
         description = incident_data.get("description") or "No description provided."
         timestamp = incident_data.get("timestamp") or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-        # Collect all assigned admins:
         admin_recipients = set()
         if default_admin_email and "@" in default_admin_email:
             admin_recipients.add(default_admin_email.lower())
@@ -702,7 +693,6 @@ async def change_user_password(payload: PasswordChange, user_token: dict = Depen
     try:
         auth.update_user(uid, password=new_pwd)
         
-        # Clear must_change_password flag from custom claims
         user_record = auth.get_user(uid)
         claims = dict(user_record.custom_claims or {})
         claims["must_change_password"] = False
@@ -727,7 +717,6 @@ async def verify_auth(token: dict = Depends(verify_firebase_token)):
 @app.post("/api/admin/officers")
 async def create_officer(officer: OfficerCreate, admin_token: dict = Depends(require_admin)):
     try:
-        # Prevent cross-company insurance agent duplicate email assignment
         target_role = officer.role if officer.role in ["officer", "insurance_agent"] else "officer"
         try:
             existing_user = auth.get_user_by_email(officer.email)
@@ -870,7 +859,7 @@ async def upload_files(
             results.append({
                 "name": file.filename,
                 "url": proxy_url,
-                "blob_name": public_id, # Reusing blob_name for public_id to minimize DB schema changes
+                "blob_name": public_id,
                 "hash": sha256_hash,
                 "size": len(contents),
                 "type": file.content_type,
@@ -897,7 +886,6 @@ async def create_incident(request: Request, report: IncidentReport, user_token: 
         
         doc_ref = db.collection('incidents').document()
         doc_ref.set(report_dict)
-        # Free Email Notification to JA Police Admin
         try:
             send_incident_reported_email_to_admin(doc_ref.id, report_dict)
         except Exception as ee:
@@ -1210,7 +1198,6 @@ async def send_insurance_message(payload: dict, user_token: dict = Depends(verif
         if not is_owner and role not in ["admin", "insurance_agent"]:
             raise HTTPException(status_code=403, detail="Access denied")
             
-        # Store message with explicit company tag for tenant isolation
         msg_doc = {
             "policy_number": policy_num,
             "company": company,
@@ -1236,7 +1223,6 @@ async def get_insurance_messages(policy_number: str, user_token: dict = Depends(
         raise HTTPException(status_code=503, detail="Database not configured")
     try:
         policy_num = policy_number.strip().upper()
-        # Verify ownership or agent access
         doc_ref = db.collection("insurance_policies").document(policy_num)
         doc = doc_ref.get()
         if doc.exists:
@@ -1276,7 +1262,6 @@ async def get_company_insurance_messages(company: Optional[str] = None, user_tok
         
     target_company = user_token.get("company") or company
     try:
-        # Collect policy numbers belonging to this company
         company_policies = set()
         if target_company:
             t_comp = target_company.lower()
@@ -1429,7 +1414,6 @@ async def create_insurance_policy_agent(payload: dict, user_token: dict = Depend
             "assigned_by_agent": user_token.get("email")
         }
         
-        # Link owner_uid if user account exists in Firebase Auth
         try:
             user_record = auth.get_user_by_email(user_email)
             if user_record:
@@ -1464,7 +1448,6 @@ async def add_agency_agent(payload: dict, user_token: dict = Depends(require_ins
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
         
     try:
-        # Prevent cross-company duplicate email collision
         try:
             existing = auth.get_user_by_email(email)
             if existing:
@@ -1483,11 +1466,8 @@ async def add_agency_agent(payload: dict, user_token: dict = Depends(require_ins
         except Exception:
             pass
 
-        # Create in Firebase Auth
         new_user = auth.create_user(email=email, password=password)
-        # Set claims with must_change_password: True
         auth.set_custom_user_claims(new_user.uid, {"role": "insurance_agent", "company": company, "must_change_password": True})
-        # Save in Firestore users collection
         db.collection("users").document(new_user.uid).set({
             "email": email,
             "role": "insurance_agent",
@@ -1583,7 +1563,6 @@ async def get_my_insurance_claims(user_token: dict = Depends(verify_auth)):
         user_email = (user_token.get("email") or "").strip().lower()
         user_uid = user_token.get("uid")
 
-        # Specific user provision for ssmith107: BCSE policy at Stage 4 (second-to-last process)
         if "ssmith107" in user_email:
             pol_ref = db.collection("insurance_policies").document("BCSE-482910")
             pol_doc = pol_ref.get()
@@ -1608,7 +1587,7 @@ async def get_my_insurance_claims(user_token: dict = Depends(verify_auth)):
                     "company": "BCSE",
                     "payment_amount": 22000.0,
                     "next_payment_date": "2026-11-01",
-                    "stage": 4,  # Fourth / second to last process (Stage 4 of 5)
+                    "stage": 4,
                     "assigned_by_admin": True,
                     "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat()
                 }
@@ -1648,9 +1627,6 @@ async def get_incident_for_insurance(incident_id: str, user_token: dict = Depend
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# ============================================================================
-# INSURANCE PAYMENT RECEIPT UPLOAD, VERIFICATION & ADJUSTER ENDPOINTS
-# ============================================================================
 
 @app.post("/api/insurance/upload-receipt")
 async def upload_payment_receipt(payload: dict, user_token: dict = Depends(verify_auth)):
@@ -1953,9 +1929,6 @@ async def test_email_diagnostic(target: Optional[str] = None):
     }
 
 
-# =====================================================================
-# CLASSROOM DEMO & OWASP ZAP SCAN ARTIFACT CLEANUP ENDPOINT
-# =====================================================================
 @app.post("/api/demo/clean-fuzz")
 async def clean_fuzz_data():
     """
@@ -1972,7 +1945,6 @@ async def clean_fuzz_data():
                 desc = str(data.get("description", "")).lower()
                 loc = str(data.get("location", "")).lower()
                 notes = str(data.get("officer_notes", "")).lower()
-                # Check for common ZAP fuzz signatures
                 if any(sig in desc or sig in loc or sig in notes for sig in ["<script", "alert(", "' or '1'='1", "zap", "fuzz", "../"]):
                     doc.reference.delete()
                     cleaned_count += 1
